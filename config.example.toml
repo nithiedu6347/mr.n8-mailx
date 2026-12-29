@@ -1,0 +1,5 @@
+region = "IN"
+client_id = "YOUR_CLIENT_ID"
+client_secret = "YOUR_CLIENT_SECRET"
+from_address = "your-real-zoho-email@example.com"
+redirect_uri = "http://localhost:8765/oauth/callback"
