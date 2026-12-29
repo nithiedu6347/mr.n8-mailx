@@ -1,6 +1,9 @@
-"""Single-user loopback dashboard. Run: python app.py."""
+"""Single-user dashboard. Run: python app.py."""
 import argparse
+import hashlib
+import hmac
 import html
+import os
 import secrets
 import sqlite3
 import threading
@@ -15,13 +18,16 @@ import core
 from zoho import Zoho, REGIONS
 
 ROOT=Path(__file__).resolve().parent
-PORT=8765
+PORT=int(os.environ.get('PORT','8765'))
 CSRF=secrets.token_urlsafe(32)
 OAUTH={}
 OAUTH_URL=None
 DB=None
 ZOHO=None
 LOCK=threading.Lock()
+APP_PASSWORD=os.environ.get('APP_PASSWORD','').strip()
+PUBLIC_HOST=''
+PUBLIC_ORIGIN=''
 
 def load_csrf(data):
     path=data/'csrf.token'
@@ -31,6 +37,35 @@ def load_csrf(data):
     token=secrets.token_urlsafe(32)
     path.write_text(token,encoding='utf-8')
     return token
+
+def load_config():
+    if (ROOT/'config.toml').exists():
+        config=tomllib.loads((ROOT/'config.toml').read_text(encoding='utf-8'))
+    else:
+        config=tomllib.loads((ROOT/'config.example.toml').read_text(encoding='utf-8'))
+    mapping={
+        'ZOHO_REGION':'region',
+        'ZOHO_CLIENT_ID':'client_id',
+        'ZOHO_CLIENT_SECRET':'client_secret',
+        'ZOHO_FROM_ADDRESS':'from_address',
+        'ZOHO_REDIRECT_URI':'redirect_uri',
+    }
+    for env_key,cfg_key in mapping.items():
+        value=os.environ.get(env_key,'').strip()
+        if value: config[cfg_key]=value
+    return config
+
+def configure_public_url(config):
+    global PUBLIC_HOST, PUBLIC_ORIGIN
+    redirect=urlsplit(config.get('redirect_uri',''))
+    host=os.environ.get('RENDER_EXTERNAL_HOSTNAME','').strip() or (redirect.hostname or '')
+    if redirect.scheme=='https' and host and host not in ('localhost','127.0.0.1'):
+        PUBLIC_HOST=host
+        PUBLIC_ORIGIN='https://'+host
+
+def session_token():
+    secret=(APP_PASSWORD or CSRF).encode()
+    return hmac.new(secret, b'mr-n8-mailx-session', hashlib.sha256).hexdigest()
 
 def e(v): return html.escape(str(v if v is not None else ""),quote=True)
 def form(action,inner,extra=""):
@@ -53,7 +88,7 @@ def connection_panel():
         return f'<div class="line"><div><b>Zoho Mail</b><div class="meta">{e(ZOHO.config["from_address"])} · {e(ZOHO.config["region"])}</div></div>{button("/disconnect","Disconnect locally",style="secondary")}</div>'
     if ZOHO.ready():
         return f'<div class="line"><div><b>Connect your Zoho mailbox</b><div class="meta">Sign in securely on Zoho; no password is stored.</div></div>{button("/connect","Connect Zoho")}</div>'
-    return '<b>Connect your Zoho mailbox</b><p class="muted">Complete config.toml using the README, then restart.</p>'
+    return '<b>Connect your Zoho mailbox</b><p class="muted">Add the Zoho settings, then restart or redeploy.</p>'
 def tabs(active):
     items=[('content','Subject & mail content'),('send','Recipients'),('history','History')]
     return '<nav class="tabs">'+''.join(f'<a class="tab{" active" if key==active else ""}" href="/?tab={key}">{label}</a>' for key,label in items)+'</nav>'
@@ -138,12 +173,31 @@ class Handler(BaseHTTPRequestHandler):
     timeout=30
     def log_message(self,*args): pass # never log tokens, codes or recruiter data
     def valid_host(self):
-        return self.headers.get('Host','') in (f'localhost:{PORT}',f'127.0.0.1:{PORT}')
+        host=self.headers.get('Host','')
+        allowed={f'localhost:{PORT}',f'127.0.0.1:{PORT}','localhost','127.0.0.1'}
+        if PUBLIC_HOST:
+            allowed.update({PUBLIC_HOST, PUBLIC_HOST+':443'})
+        return host in allowed
     def valid_origin(self):
         origin=self.headers.get('Origin')
         # Chrome sends Origin: null when Referrer-Policy is no-referrer.
         if not origin or origin=='null': return True
-        return origin in (f'http://localhost:{PORT}',f'http://127.0.0.1:{PORT}')
+        allowed={f'http://localhost:{PORT}',f'http://127.0.0.1:{PORT}'}
+        if PUBLIC_ORIGIN: allowed.add(PUBLIC_ORIGIN)
+        return origin in allowed
+    def cookie_value(self,name):
+        raw=self.headers.get('Cookie','')
+        for part in raw.split(';'):
+            key,sep,value=part.strip().partition('=')
+            if sep and key==name: return value
+        return ''
+    def logged_in(self):
+        if not APP_PASSWORD: return True
+        return secrets.compare_digest(self.cookie_value('mailx_session'), session_token())
+    def require_login(self):
+        if self.logged_in(): return False
+        self.redirect('/login')
+        return True
     def reply(self,content,status=200,typ='text/html; charset=utf-8',headers=None):
         content=content.encode() if isinstance(content,str) else content
         self.send_response(status)
@@ -167,6 +221,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host(): return self.reply('Invalid host',403,'text/plain')
         u=urlsplit(self.path); q=parse_qs(u.query)
         try:
+            if u.path=='/health':
+                return self.reply('ok',typ='text/plain')
+            if u.path=='/login':
+                if self.logged_in(): return self.redirect('/')
+                return self.show('<section class="panel"><h2>Sign in</h2>'+form('/login',field('password','Password',typ='password',extra='required')+'<button>Open Mr.N8 MailX</button>')+'</section>')
+            if self.require_login(): return
             with LOCK:
                 if u.path=='/':
                     with DB:
@@ -223,6 +283,14 @@ class Handler(BaseHTTPRequestHandler):
             f,upload=self.parse_form()
             tab='content'
             with LOCK:
+                if path=='/login':
+                    if not APP_PASSWORD or not secrets.compare_digest(f.get('password',''), APP_PASSWORD):
+                        raise ValueError('Wrong password.')
+                    cookie=f'mailx_session={session_token()}; Path=/; HttpOnly; SameSite=Lax'
+                    if PUBLIC_ORIGIN: cookie+='; Secure'
+                    self.send_response(303); self.send_header('Location','/'); self.send_header('Set-Cookie',cookie); self.send_header('Content-Length','0'); self.send_header('Cache-Control','no-store'); self.end_headers()
+                    return
+                if self.require_login(): return
                 if path=='/connect':
                     global OAUTH_URL
                     state=secrets.token_urlsafe(32); OAUTH.clear(); OAUTH[state]=time.monotonic()+600
@@ -260,21 +328,25 @@ def main():
     global DB,ZOHO,CSRF
     parser=argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
-    data=ROOT/'data'; data.mkdir(mode=0o700,exist_ok=True)
+    data=Path(os.environ.get('DATA_DIR', ROOT/'data')); data.mkdir(mode=0o700,exist_ok=True)
     CSRF=load_csrf(data)
-    if (ROOT/'config.toml').exists():
-        config=tomllib.loads((ROOT/'config.toml').read_text(encoding='utf-8'))
-    else: config=tomllib.loads((ROOT/'config.example.toml').read_text(encoding='utf-8'))
-    if config.get('region','').upper() not in REGIONS or config.get('redirect_uri')!=f'http://localhost:{PORT}/oauth/callback':
-        raise SystemExit('Check region and exact redirect_uri in config.toml.')
-    import os
+    config=load_config()
+    redirect=config.get('redirect_uri','')
+    local_redirect=f'http://localhost:{PORT}/oauth/callback'
+    hosted_redirect=redirect.startswith('https://') and redirect.endswith('/oauth/callback')
+    if config.get('region','').upper() not in REGIONS or (redirect!=local_redirect and not hosted_redirect):
+        raise SystemExit('Check region and exact redirect_uri.')
+    configure_public_url(config)
+    if PUBLIC_HOST and not APP_PASSWORD:
+        raise SystemExit('Set APP_PASSWORD before hosting.')
     if os.name != 'nt': os.umask(0o077)
+    bind='0.0.0.0' if os.environ.get('PORT') or PUBLIC_HOST else '127.0.0.1'
     # Bind first to prevent concurrent dashboard instances resetting active sends.
-    with ThreadingHTTPServer(('127.0.0.1',PORT),Handler) as server:
+    with ThreadingHTTPServer((bind,PORT),Handler) as server:
         DB=core.connect(data/'jobs.sqlite3')
         core.initialize(DB)
         ZOHO=Zoho(config,data)
-        print(f'Open http://localhost:{PORT} — Ctrl+C to stop.')
+        print(f'Open {"https://"+PUBLIC_HOST if PUBLIC_HOST else f"http://localhost:{PORT}"} — Ctrl+C to stop.')
         server.timeout=2
         last=0
         try:

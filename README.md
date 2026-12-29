@@ -68,6 +68,15 @@ Scopes:
 
 The app does not request inbox read permission. If local OAuth redirection is blocked by policy or the data-center console, do not bypass the security check; verify your registered URL and account administrator settings.
 
+## Host on Render
+
+1. Push this project to GitHub. Do not commit `config.toml` or the `data/` folder.
+2. Create a Render **Web Service** from the repo. Use Python 3, build command `pip install -r requirements.txt`, and start command `python app.py`.
+3. Use a paid instance with a persistent disk mounted at `/var/data`, and set `DATA_DIR=/var/data`. The free plan sleeps and cannot keep the resume, History, or Zoho login.
+4. Set these environment variables: `ZOHO_REGION`, `ZOHO_CLIENT_ID`, `ZOHO_CLIENT_SECRET`, `ZOHO_FROM_ADDRESS`, `ZOHO_REDIRECT_URI`, `APP_PASSWORD`, and `DATA_DIR`.
+5. After Render shows the site URL, set `ZOHO_REDIRECT_URI` to `https://YOUR-RENDER-URL/oauth/callback` and add that same URI in the Zoho API console. Keep the localhost URI for local use.
+6. Open the Render URL, sign in with `APP_PASSWORD`, then click **Connect Zoho**.
+
 ## 3. First safe test
 
 Before sending to real recruiters, add a second email inbox that you own. Use a non-sensitive test PDF.
