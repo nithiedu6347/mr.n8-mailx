@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Home{% endblock %} | Mr.N8 MailX</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.8/dist/htmx.min.js"></script>
+    <style type="text/tailwindcss">
+        .mailx-form p { @apply mb-4 text-sm text-slate-700; }
+        .mailx-form label { @apply mb-1 block font-medium; }
+        .mailx-form input { @apply block w-full rounded-lg border border-slate-300 px-3 py-2; }
+        .mailx-form .helptext, .mailx-form .helptext ul { @apply text-xs text-slate-500; }
+        .mailx-form .errorlist { @apply mb-2 text-sm text-red-600; }
+    </style>
+</head>
+<body class="min-h-screen bg-slate-100 text-slate-900">
+    <nav class="border-b border-slate-200 bg-white">
+        <div class="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
+            <a href="{% url 'dashboard-home' %}" class="text-lg font-bold text-indigo-600">Mr.N8 MailX</a>
+            {% if user.is_authenticated %}
+            <form method="post" action="{% url 'logout' %}">
+                {% csrf_token %}
+                <button type="submit" class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-100">Logout</button>
+            </form>
+            {% endif %}
+        </div>
+    </nav>
+    <main class="mx-auto max-w-5xl px-4 py-8">
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>
